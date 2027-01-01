@@ -1,0 +1,115 @@
+name: Build FIELDER Android APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Generate and sign FIELDER TWA
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FIELDER_ANDROID_KEYSTORE_BASE64: ${{ secrets.FIELDER_ANDROID_KEYSTORE_BASE64 }}
+      FIELDER_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FIELDER_ANDROID_KEYSTORE_PASSWORD }}
+    steps:
+      - name: Check out Android project
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Prepare protected signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$FIELDER_ANDROID_KEYSTORE_BASE64" || { echo "Missing FIELDER_ANDROID_KEYSTORE_BASE64 repository secret"; exit 1; }
+          test -n "$FIELDER_ANDROID_KEYSTORE_PASSWORD" || { echo "Missing FIELDER_ANDROID_KEYSTORE_PASSWORD repository secret"; exit 1; }
+          mkdir -p android
+          printf '%s' "$FIELDER_ANDROID_KEYSTORE_BASE64" | base64 --decode > android/android-keystore
+          chmod 600 android/android-keystore
+          test -s android/android-keystore
+
+      - name: Install Bubblewrap
+        run: npm install --no-save --no-audit --no-fund @bubblewrap/cli@1.28.1
+
+      - name: Generate Trusted Web Activity project
+        env:
+          FIELDER_WEB_MANIFEST: https://fielder.cc.cd/static/manifest.webmanifest
+        run: node scripts/generate-twa.cjs
+
+      - name: Build signed APK and AAB
+        working-directory: android
+        env:
+          BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.FIELDER_ANDROID_KEYSTORE_PASSWORD }}
+          BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.FIELDER_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          ../node_modules/.bin/bubblewrap build
+
+      - name: Prepare release files
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./version.json').versionName")"
+          mkdir -p dist
+          cp android/app-release-signed.apk "dist/FIELDER-${VERSION}.apk"
+          cp android/app-release-bundle.aab "dist/FIELDER-${VERSION}.aab"
+          node - <<'NODE'
+          const fs = require('fs');
+          const version = require('./version.json');
+          const target = {
+            namespace: 'android_app',
+            package_name: version.packageId,
+            sha256_cert_fingerprints: [version.sha256CertFingerprint]
+          };
+          fs.writeFileSync('dist/assetlinks.json', JSON.stringify([{
+            relation: ['delegate_permission/common.handle_all_urls'],
+            target
+          }], null, 2) + '\n');
+          NODE
+          cp android/twa-manifest.json dist/twa-manifest.json
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK and build metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: fielder-android-${{ steps.release.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish signed Android release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v${{ steps.release.outputs.version }}
+          name: FIELDER Android ${{ steps.release.outputs.version }}
+          body: |
+            Official FIELDER Android Trusted Web Activity.
+
+            Website content and ordinary FIELDER releases update live from https://fielder.cc.cd.
+            A new APK is needed only for native Android shell changes.
+          files: dist/*
+          overwrite_files: true
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

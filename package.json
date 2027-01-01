@@ -1,0 +1,12 @@
+{
+  "name": "fielder-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FIELDER Android Trusted Web Activity release project",
+  "scripts": {
+    "generate:twa": "node scripts/generate-twa.cjs"
+  },
+  "devDependencies": {
+    "@bubblewrap/cli": "1.28.1"
+  }
+}
